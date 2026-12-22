@@ -9,6 +9,7 @@ from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 
 PASSWORD = "Secret12345"
 SYNC_QUEUES = {"default": {**settings.RQ_QUEUES["default"], "ASYNC": False}}
@@ -100,6 +101,33 @@ class LoginLogoutTests(APITestCase):
         response = self.login(password="wrong")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data, {"detail": "Please check your input and try again."})
+
+    def test_wrong_password_creates_no_refresh_token(self):
+        """A failed login issues no refresh token and sets no auth cookies."""
+        response = self.login(password="wrong")
+        self.assertEqual(OutstandingToken.objects.count(), 0)
+        self.assertEqual(response.cookies["refresh_token"].value, "")
+
+    def test_login_creates_exactly_one_refresh_token(self):
+        """A successful login issues exactly one refresh token."""
+        self.login()
+        self.assertEqual(OutstandingToken.objects.count(), 1)
+
+    def test_new_login_invalidates_previous_refresh_token(self):
+        """Logging in again blacklists the refresh token of the old session."""
+        old_refresh = self.login().cookies["refresh_token"].value
+        self.login()
+        self.assertEqual(BlacklistedToken.objects.count(), 1)
+        self.client.cookies["refresh_token"] = old_refresh
+        self.assertEqual(self.client.post(reverse("token-refresh")).status_code, 401)
+
+    def test_failed_login_invalidates_previous_refresh_token(self):
+        """A failed login ends the previous session instead of keeping its token."""
+        old_refresh = self.login().cookies["refresh_token"].value
+        self.login(password="wrong")
+        self.assertEqual(OutstandingToken.objects.count(), 1)
+        self.client.cookies["refresh_token"] = old_refresh
+        self.assertEqual(self.client.post(reverse("token-refresh")).status_code, 401)
 
     def test_inactive_user_cannot_log_in(self):
         """Inactive users get the same generic error."""

@@ -72,15 +72,25 @@ class LoginView(PublicAPIView):
     """Authenticate an active user and set JWT cookies."""
 
     def post(self, request):
-        """Validate credentials and return the user with auth cookies."""
+        """Validate credentials; issue exactly one refresh token only on success."""
+        self.invalidate_previous_session(request)
         serializer = LoginSerializer(data=request.data)
         if not serializer.is_valid():
-            return Response({"detail": GENERIC_ERROR}, status=status.HTTP_400_BAD_REQUEST)
+            response = Response({"detail": GENERIC_ERROR}, status=status.HTTP_400_BAD_REQUEST)
+            delete_auth_cookies(response)
+            return response
         user = serializer.validated_data["user"]
         payload = {"detail": "Login successful", "user": {"id": user.id, "username": user.email}}
         response = Response(payload, status=status.HTTP_200_OK)
         set_auth_cookies(response, RefreshToken.for_user(user))
         return response
+
+    @staticmethod
+    def invalidate_previous_session(request):
+        """Blacklist a refresh token left over from an earlier login."""
+        old_refresh_token = request.COOKIES.get(REFRESH_COOKIE_NAME)
+        if old_refresh_token:
+            blacklist_refresh_token(old_refresh_token)
 
 
 class LogoutView(PublicAPIView):
